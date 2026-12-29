@@ -177,14 +177,16 @@ import { FIRST, ITEM_OF, changedNames, entityFields, exclusiveSetsOf, filledValu
  * @typedef {{ type: 'form', id: string, atom: string, key: string, name: string, purpose: string | null, busy: boolean,
  *   emphasized: boolean, place: Place, refs: Readonly<Record<string, string>>, yields: Shape | null,
  *   fields: readonly FieldRequirement[], run: RunRequirement, progress: ResultRequirement | null, result: ResultRequirement | null,
- *   failure: FailureRequirement | null, reads?: Reads, weight?: Weight, confirm?: { asking: string | null }, done?: string }} FormRequirement
+ *   failure: FailureRequirement | null, reads?: Reads, weight?: Weight, confirm?: { asking: string | null }, done?: string, ensured?: false }} FormRequirement
  *   フォーム（1つの操作）。key はフォームの鍵（操作の名前か「操作の名前:ものの見分ける値」）。busy は実行の途中か。
  *   emphasized は、強調する主な操作か。refs は、ものの操作のとき、{ ものを指す入力の名前: ものの見分ける値 }。yields は結果の形。
  *   progress は途中の経過、result は最後の結果、failure は失敗（どれも、無ければ null）。
  *   reads は、外から読む状態を読むフォームだけが持つ（操作のフォームは、鍵ごと無い）。そのフォームの atom は、状態の名前で、送信されたら、実行ではなく、読む。
  *   weight は、操作の重み（宣言に書いた操作だけが持つ。primary は主、danger は危険）。
  *   confirm は、実行の前の確かめを宣言した操作だけが持つ。asking は、いま、利用者に問うている、問いの文（問うていなければ null）。
- *   done は、済んだことを知らせる文（宣言の present の done に、指したものの呼び名を入れたもの。宣言に無いとき、呼び名の分からない入力が残るときは、鍵ごと無い）
+ *   done は、済んだことを知らせる文（宣言の present の done に、指したものの呼び名を入れたもの。宣言に無いとき、呼び名の分からない入力が残るときは、鍵ごと無い）。
+ *   ensured は、直近の実行が済んだが、済むと成り立つことが成り立っていないときだけ持つ。そのとき、done は鍵ごと無く、値を返さない操作の result は null
+ *   （実行の途中ではなく、失敗でもない。待ちの印を出している部品は、片付ける）
  * @typedef {import('../core/app.js').WeightName} Weight
  * @typedef {{ toward: 'anew' | Toward | 'held', input: Readonly<Record<string, unknown>>, page: Readonly<Partial<Record<Toward, string>>>, bound: boolean }} Reads
  *   読むフォームが、何を読むか。toward は、初めから（anew）・続き（before・after）・溜めた項目を出す（held。読みには行かない）。
@@ -1121,6 +1123,8 @@ function formRequirement(reading, operation, binding, emphasized, place) {
   const orphanIssues = state.issues.filter((issue) => !fieldNames.includes(String(issue.path[0])))
   const element = state.element
   const failed = element !== null && 'error' in element ? element.error : null
+  // 済んだが、済むと成り立つことが成り立っていない。済んだ印も、知らせる文も出さない（値を返す操作の値は、そのまま見せる）
+  const unensured = element !== null && 'ensured' in element
   // 結果が、いま画面の一覧の項目として見えているあいだは、結果も途中の経過も、ここには重ねない
   const listed = reading.listed.has(key)
   const progressing = element !== null && !element.last && operation.yields !== null && !listed
@@ -1138,7 +1142,7 @@ function formRequirement(reading, operation, binding, emphasized, place) {
     yields: operation.yields,
     ...(view.weight === undefined ? {} : { weight: view.weight }),
     ...(view.confirm === undefined ? {} : { confirm: { asking: state.asking ?? null } }),
-    ...doneOf(view.text.done, binding),
+    ...(unensured ? { ensured: /** @type {const} */ (false) } : doneOf(view.text.done, binding)),
     fields: fields.map((candidate) => fieldRequirement(
       reading,
       view,
@@ -1170,7 +1174,9 @@ function formRequirement(reading, operation, binding, emphasized, place) {
       ...(view.extensions === undefined ? {} : { extensions: view.extensions }),
     },
     progress: progressing ? resultRequirement(reading, operation, state, false, `${id}-progress`) : null,
-    result: element !== null && element.last && failed === null ? resultRequirement(reading, operation, state, listed, `${id}-result`) : null,
+    result: element !== null && element.last && failed === null && !(unensured && (operation.yields === null || listed))
+      ? resultRequirement(reading, operation, state, listed, `${id}-result`)
+      : null,
     failure: failed === null ? null : {
       type: 'failure',
       id: `${id}-failure`,

@@ -52,8 +52,8 @@ import { conditionNote, ensuresNotes, exclusiveWith } from './condition.js'
  *   草案の ModelContextTool。execute の2つ目は、草案の ModelContextClient（利用者とのやり取りを求める口 requestUserInteraction を持つ）
  * @typedef {(question: string) => Promise<boolean> | boolean} Confirm
  *   利用者に問うポート。問いの文を受けて、利用者が、実行すると答えたかを返す。エージェントの入力からは、呼べない
- * @typedef {{ ok: true, value: unknown, more?: object, next?: object }
- *   | { ok: true, delivered: false }
+ * @typedef {{ ok: true, value: unknown, more?: object, next?: object, ensured?: false }
+ *   | { ok: true, delivered: false, ensured?: false }
  *   | { ok: false, error: { code: string, message: string, issues?: readonly Issue[], question?: string } & Partial<Record<typeof FIRST, readonly string[]>> }} ToolResult
  *   ツールが返す値。値を返さない操作の value は null。
  *   delivered: false は、変更を伴う（読むだけでない）操作が成功したが、結果が上限を超えていて渡せなかったこと。
@@ -318,7 +318,7 @@ function operationTool(appName, session, view, settings, { maxInputBytes, maxRes
   const changed = changedNames(view)
   return {
     inputSchema: view.input === null ? NO_INPUT_SCHEMA : withoutDialect(view.input),
-    outputSchema: resultSchema(view.yields === null ? { type: 'null' } : withoutDialect(view.yields), readOnly, view[FIRST].length > 0, authored, view.confirm !== undefined),
+    outputSchema: resultSchema(view.yields === null ? { type: 'null' } : withoutDialect(view.yields), readOnly, view[FIRST].length > 0, authored, view.confirm !== undefined, view.ensures !== undefined),
     annotations: {
       readOnlyHint: readOnly,
       untrustedContentHint: settings.untrusted?.includes(view.name) ?? false,
@@ -340,9 +340,11 @@ function operationTool(appName, session, view, settings, { maxInputBytes, maxRes
         const first = last.error[FIRST]
         return { ok: false, error: first === undefined ? last.error : { ...last.error, [FIRST]: first.map((name) => toolNameOf(appName, name)) } }
       }
-      if (jsonByteLength(last.value) <= maxResultBytes) return { ok: true, value: last.value }
+      // 実行は終わったが、済むと成り立つことが成り立っていないことは、結果に添える
+      const unensured = 'ensured' in last ? { ensured: /** @type {const} */ (false) } : {}
+      if (jsonByteLength(last.value) <= maxResultBytes) return { ok: true, value: last.value, ...unensured }
       // 状態を変えたあとに失敗を返すと、再実行で変更が重なる。渡せなかったことは成功の中で伝える
-      return readOnly ? resultTooLarge(maxResultBytes) : { ok: true, delivered: false }
+      return readOnly ? resultTooLarge(maxResultBytes) : { ok: true, delivered: false, ...unensured }
     },
   }
 }
@@ -458,14 +460,16 @@ const NAMES_SCHEMA = { type: 'array', items: { type: 'string' } }
  * @param {boolean} [hasFirst] 先に済ませる操作を持つ操作のツールか。そのツールだけが、error に、先に呼ぶツールの名前の並びを持つ
  * @param {boolean} [authored] 外から読む状態を持つ定義のツールか。そのツールだけが、error に、作者の断りが添えるもの（出どころ、待つ秒数）を持つ
  * @param {boolean} [confirming] 確かめを宣言した操作のツールか。そのツールだけが、error に、問いの文を持つ
+ * @param {boolean} [ensuring] 済むと成り立つことを書いた操作のツールか。そのツールだけが、成り立っていないことを言う ensured を持つ
  * @returns {object} ToolResult の JSON Schema。ok が真なら value か delivered、偽なら error を持つ
  */
-const resultSchema = (valueSchema, readOnly, hasFirst = false, authored = false, confirming = false) => ({
+const resultSchema = (valueSchema, readOnly, hasFirst = false, authored = false, confirming = false, ensuring = false) => ({
   type: 'object',
   properties: {
     ok: { type: 'boolean' },
     value: valueSchema,
     ...(readOnly ? {} : { delivered: { const: false } }),
+    ...(ensuring ? { ensured: { const: false } } : {}),
     error: hasFirst || authored || confirming
       ? {
         ...ERROR_SCHEMA,

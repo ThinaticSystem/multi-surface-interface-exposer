@@ -404,19 +404,21 @@ function entityComponents(views) {
 
 /** @param {OperationView} view @param {(schema: Record<string, unknown>) => Record<string, unknown>} linked ものの形を、参照に置き換える */
 function successResponses(view, linked) {
-  if (view.yields === null) return { 204: { description: '実行した。結果の値は無い' } }
+  // 済むと成り立つことを書いた操作は、実行は終わったが成り立っていないとき、202 を返す
+  const ensuring = view.ensures !== undefined
+  const unensured = '実行は終わったが、済むと成り立つはずのことが、成り立っていない'
+  if (view.yields === null) return { 204: { description: '実行した。結果の値は無い' }, ...(ensuring ? { 202: { description: `${unensured}。結果の値は無い` } } : {}) }
   const value = linked(withoutDialect(view.yields))
   const line = {
     anyOf: [
-      { type: 'object', properties: { last: { type: 'boolean' }, value }, required: ['last', 'value'], additionalProperties: false },
+      { type: 'object', properties: { last: { type: 'boolean' }, value, ...(ensuring ? { ensured: { type: 'boolean', const: false } } : {}) }, required: ['last', 'value'], additionalProperties: false },
       { type: 'object', properties: { last: { type: 'boolean' }, error: { $ref: '#/components/schemas/Failure' } }, required: ['last', 'error'], additionalProperties: false },
     ],
   }
+  const content = { 'application/json': { schema: value }, [NDJSON]: { schema: line } }
   return {
-    200: {
-      description: `最後の要素の値。Accept が ${NDJSON} なら、途中の要素も含めて1行に1要素`,
-      content: { 'application/json': { schema: value }, [NDJSON]: { schema: line } },
-    },
+    200: { description: `最後の要素の値。Accept が ${NDJSON} なら、途中の要素も含めて1行に1要素`, content },
+    ...(ensuring ? { 202: { description: `${unensured}。本文は、200 と同じ`, content } } : {}),
   }
 }
 
@@ -475,11 +477,13 @@ async function handle(context, request, response) {
     if ((headers.accept ?? '').includes(NDJSON)) return await streamElements(response, elements, identified)
     const last = await lastOf(elements)
     if ('error' in last) return sendFailure(response, last.error, identified)
+    // 実行は終わったが、済むと成り立つことが成り立っていないときは、202（成り立ったとは言わない）
+    const unensured = 'ensured' in last
     if (view.yields === null) {
-      response.writeHead(204, HEADERS).end()
+      response.writeHead(unensured ? 202 : 204, HEADERS).end()
       return
     }
-    return sendJson(response, 200, last.value)
+    return sendJson(response, unensured ? 202 : 200, last.value)
   } catch {
     // NOTE: アダプターやポートの中の失敗は、理由を外へ出さない
     if (response.headersSent) {
@@ -539,7 +543,7 @@ async function streamElements(response, elements, identified) {
   let started = false
   for await (const element of elements) {
     if (!started) {
-      response.writeHead('error' in element ? statusOf(element.error.code, identified) : 200, {
+      response.writeHead('error' in element ? statusOf(element.error.code, identified) : 'ensured' in element ? 202 : 200, {
         ...HEADERS, ...('error' in element ? retryHeader(element.error) : {}), 'content-type': `${NDJSON}; charset=utf-8`,
       })
       started = true

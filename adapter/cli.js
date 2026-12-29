@@ -71,6 +71,8 @@ const FAILED_EXIT_CODE = 1
 const EXIT_CODES = Object.freeze({ rate_limited: 75, already_done: 3, [CONFIRMATION_REQUIRED]: 4 })
 /** 失敗の文言の頭。もう済んでいる断りは、失敗と分けて言う */
 const ALREADY_DONE = 'already_done'
+/** 実行は終わったが、済むと成り立つことが成り立っていないときに、標準エラーへ出す文 */
+const UNENSURED_NOTE = '成り立っていません: 実行は終わりましたが、済むと成り立つはずのことが、成り立っていません'
 // NOTE: --yes は仮の名前。変えるときは、この定数の値だけを変える
 /** 確かめ済みの印を渡す引数（値を取らない）。確かめ（confirm）を宣言した操作のコマンドだけが受ける */
 const YES = 'yes'
@@ -319,15 +321,24 @@ async function prepare(session, [name, ...rest], io, asks) {
     for await (const element of elements) {
       if ('error' in element) {
         succeeded = reportError(io, element.error)
-      } else if (outPath !== undefined) {
-        // ファイルへ書くのは最後の要素だけ
-        if (element.last) succeeded = await writeResult(io, outPath, element.value)
-      } else if (view.yields !== null || element.last) {
-        const current = currentView()
-        const yields = current?.type === 'operation' && current.yields !== null ? current.yields : view.yields
-        const text = yields === null ? '完了しました' : render(shapeOf(yields), element.value, session.nameOf)
-        io.stdout.write(`${shown > 0 ? '\n' : ''}${text}\n`)
-        shown += 1
+      } else {
+        // 済んだが、済むと成り立つことが成り立っていないときは、「完了しました」を出さず、成功にもしない
+        const unensured = 'ensured' in element
+        if (outPath !== undefined) {
+          // ファイルへ書くのは最後の要素だけ
+          if (element.last) succeeded = await writeResult(io, outPath, element.value)
+        } else if (view.yields !== null || (element.last && !unensured)) {
+          const current = currentView()
+          const yields = current?.type === 'operation' && current.yields !== null ? current.yields : view.yields
+          const text = yields === null ? '完了しました' : render(shapeOf(yields), element.value, session.nameOf)
+          io.stdout.write(`${shown > 0 ? '\n' : ''}${text}\n`)
+          shown += 1
+        }
+        if (unensured) {
+          io.stderr.write(`${UNENSURED_NOTE}\n`)
+          io.exitCodes.add(FAILED_EXIT_CODE)
+          succeeded = false
+        }
       }
     }
     return succeeded
