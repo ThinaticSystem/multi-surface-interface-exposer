@@ -56,6 +56,13 @@ export const createMemory = () => ({ entries: new Map(), watchers: 0, left: fals
  */
 export const memoryKey = (stateName, ids) => `${stateName} ${canonical(ids)}`
 
+/**
+ * @param {unknown} left JSON にできる値
+ * @param {unknown} right
+ * @returns {boolean} 同じ値か。項目の順に依らない。無い（undefined）と null は、同じ
+ */
+export const sameValue = (left, right) => canonical(left) === canonical(right)
+
 /** @param {unknown} value JSON にできる値 @returns {string} 項目を名前の順に並べた JSON */
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`

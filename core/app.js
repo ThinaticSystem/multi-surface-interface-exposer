@@ -25,7 +25,7 @@ import { assertSchema, jsonSchemaOf, validate } from './standard.js'
 import { ENTITY_CHECK_KEY, ENTITY_CONDITION_KEY, ENTITY_DERIVED_KEY, ENTITY_KEY, ENTITY_REF_KEY, heldEntities, instancesOf, project, refsOf, shapeOf, unwrap, withoutDialect, withoutWriteOnly } from './shape.js'
 import { declaredVocabularies, extensionsOf, isVocabularyKey, vocabularyPrefixes } from './vocabulary.js'
 import { clauseOf, entityFields, isNothing, narrowingsOf, requirementsOf } from './condition.js'
-import { createMemory, edgesOf, fresh, joined, memoryKey, phaseOf, withArrived } from './memory.js'
+import { createMemory, edgesOf, fresh, joined, memoryKey, phaseOf, sameValue, withArrived } from './memory.js'
 
 /**
  * @typedef {import('./standard.js').Schema} Schema
@@ -67,8 +67,10 @@ import { createMemory, edgesOf, fresh, joined, memoryKey, phaseOf, withArrived }
  *   retryAfter は、待つ秒数（rate_limited の断りに、添えたときだけ）。
  *   first（仮の名前）は、先に済ませる操作の名前。実行条件を derived で書いた操作を、条件を満たさずに呼んで断るとき（unavailable と not_permitted）に、1つ以上あれば持つ。
  *   指したものが、入力に並べた条件に合わなくて断るとき（unavailable）は、issues に、どの入力のものが、どの条件に合わないか（Unmet）を持つ
- * @typedef {{ last: boolean, value: unknown } | { last: true, error: ElementError }} Element
- *   各要素は差分ではなくその時点の全体像。yields の無い操作の value は null
+ * @typedef {{ last: boolean, value: unknown, ensured?: false } | { last: true, error: ElementError }} Element
+ *   各要素は差分ではなくその時点の全体像。yields の無い操作の value は null。
+ *   ensured は、済んだが、済むと成り立つこと（ensures）が成り立っていないときの、最後の要素だけが持つ（実行の途中に外から届いた値が、合わない）。
+ *   そのとき、面は、成り立った（済んだ）とは伝えない
  * @typedef {{ ok: true, value: unknown } | { ok: false, error: { code: 'not_presented' | 'failed', message: string } }} ReadResult
  * @typedef {{ name: string, purpose: string | null, shortName?: string, done?: string }} ViewText
  *   shortName は、操作の短い名前。done は、操作が済んだことを知らせる文（ものを指す入力の名前を {…} で囲んだ所は、そのまま。埋めるのは、アダプター）。
@@ -244,8 +246,9 @@ import { createMemory, edgesOf, fresh, joined, memoryKey, phaseOf, withArrived }
  *   同じものの別の形を読む状態。entity は、ものの名前。field は、そのものを指す引数の名前。key は、ものの見分ける項目の名前。keys は、その形にある項目の名前
  * @typedef {import('./memory.js').Remembered<StateEntry, ElementError>} Remembered
  * @typedef {import('./memory.js').Memory<StateEntry, ElementError>} Memory
- * @typedef {{ members: Set<{ memory: Memory, remembered: Remembered }>, stop: () => void }} Watching
- *   外から届く変化を受けている、状態と引数1組。members は、それを見ているセッションの覚え。stop は、受けるのをやめる関数
+ * @typedef {{ entry: StateEntry, members: Set<{ memory: Memory, remembered: Remembered }>, stop: () => void, told: { at: number, value: unknown } | null, staleAt: number }} Watching
+ *   外から届く変化を受けている、状態と引数1組。members は、それを見ているセッションの覚え。stop は、受けるのをやめる関数。
+ *   told は、直近に届いた値と、その届いた順の番号（無ければ null）。staleAt は、直近に「古くなった」が届いた順の番号（無ければ 0）
  * @typedef {{ state: StateEntry, input: Record<string, unknown> }} WantedRead 条件を確かめるために読む状態と、その引数
  * @typedef {{ keys: ReadonlySet<string>, holders: readonly Remembered[] }} Doubt
  *   指したものの、新しくない項目。keys は、新しくない覚えから来た項目の名前。holders は、そのものを持つ、新しくない覚え（読み直せば、新しい値が分かる）
@@ -272,10 +275,10 @@ import { createMemory, edgesOf, fresh, joined, memoryKey, phaseOf, withArrived }
  * @typedef {{ entries: Map<string, Entry>, handles: Map<object, Entry>, presented: (StateEntry | OperationEntry)[],
  *   subscriptions: Set<{ listener: () => void, memory: Memory | null }>, relations: Relations | null, checks: Map<string, Check<never>>,
  *   dynamics: Map<number, Dynamic>, versions: Map<string, number>, claims: Map<string, number>, memos: WeakMap<object, Map<Derived<unknown>, Memo>>,
- *   memory: Memory | null, watches: Map<string, Watching>, forms: { found: FormState[] | null }, namings: Map<string, (thing: never) => unknown> }} Registry
+ *   memory: Memory | null, watches: Map<string, Watching>, arrivals: { count: number }, forms: { found: FormState[] | null }, namings: Map<string, (thing: never) => unknown> }} Registry
  *   namings は、この app の build と derived の計算の中で宣言したものの、名前から、呼び名を作る関数へ。
  *   memory は、セッションごとの、外から読む状態の覚え。宣言そのもの（app が作るもの）は null で、セッションが、自分の覚えを入れた写しを持つ。
- *   watches は、外から届く変化を受けている、状態と引数の組（覚えの鍵から）。forms は、同じものの別の形を読む状態（最初に要るときに、1度だけ探す）。
+ *   watches は、外から届く変化を受けている、状態と引数の組（覚えの鍵から）。arrivals は、値か「古くなった」が届いた回数（どのセッションも、同じ1つを進める。届いたのが、実行を始めたあとかを比べる）。forms は、同じものの別の形を読む状態（最初に要るときに、1度だけ探す）。
  *   一つの実行コンテクストの宣言と購読。relations は、関係を付けていなければ null。
  *   checks は、この app の build と derived の計算の中で、ref に並べた check。ものの名前と説明文から引く。
  *   dynamics は、ref に並べた、derived で決める条件。入力の JSON Schema に出た番号から引く。
@@ -532,7 +535,7 @@ export function app(name, build) {
     /** @type {Registry} */
     const registry = {
       entries: new Map(), handles: new Map(), presented: [], subscriptions: new Set(), relations: null, checks: new Map(),
-      dynamics: new Map(), versions: new Map(), claims: new Map(), memos: new WeakMap(), memory: null, watches: new Map(), forms: { found: null }, namings: new Map(),
+      dynamics: new Map(), versions: new Map(), claims: new Map(), memos: new WeakMap(), memory: null, watches: new Map(), arrivals: { count: 0 }, forms: { found: null }, namings: new Map(),
     }
     const outer = building
     building = registry
@@ -923,7 +926,9 @@ function rememberCheck(entityName, part) {
  * @property {(input: [TInput] extends [undefined] ? Record<string, never> : ValueOf<TInput>, page: PageOf<TPages>) => unknown} read
  *   外から値を読む関数。値か、値に解決する Promise を返す。断るときは、refuse(…) で作った断りを投げる
  * @property {(input: [TInput] extends [undefined] ? Record<string, never> : ValueOf<TInput>, tell: Tell) => (() => void)} [watch]
- *   外から届く変化を受ける口。受け始めて、止める関数を返す。コアは、その引数で見ているセッションが1つ以上あるあいだだけ呼び、0 になったら、止める関数を呼ぶ
+ *   外から届く変化を受ける口。受け始めて、止める関数を返す。コアは、その引数で見ているセッションが1つ以上あるあいだだけ呼び、0 になったら、止める関数を呼ぶ。
+ *   操作の実行の途中に tell した値は、その操作の ensures と結果より新しいものとして残る。値を知らせるなら、その時点の値にする
+ *   （変わる前の値を知らせると、その操作は、済んでも、成り立ったと伝えられない）
  */
 
 /**
@@ -1313,7 +1318,10 @@ function questionOf(entry, input) {
  * @param {string | Derived<string> | ((input: InputOf<TInput>) => string | null) | null} [options.confirm]
  *   実行の前の確かめ。問いの文。文字か、derived か、入力を受けて、問いの文（確かめないなら null）を返す関数。
  *   確かめ済みの印（Session の invoke の options.confirmed）なしで呼ばれたら、コアは、ほかの確かめ（入力・実行条件・指したものの条件）を通ったあと、
- *   実行せずに、問いの文を付けた断り（confirmation_required）を返す。アプリ内部からの呼び出し（handle.invoke）は、確かめない
+ *   実行せずに、問いの文を付けた断り（confirmation_required）を返す。アプリ内部からの呼び出し（handle.invoke）は、確かめない。
+ *   ensures は、済むと成り立つこと。最後の結果が出たあと、コアは、指したものの別の形の覚えに、これを書く。
+ *   ただし、実行を始めたあとに、外から届いた値（watch の tell）が合わなければ、書かずに、届いた値を残し、最後の要素に ensured: false を付ける
+ *   （結果に入った別の形も、届いた値を上書きしない。tell() だけが届いたら、ensures を書いて、古くなった印を残す）
  * @param {Run} options.run
  * @returns {OperationHandle}
  * @throws when が derived でないとき（関数、配列を含む）。
@@ -2551,7 +2559,7 @@ function syncWatches(registry, memory) {
       continue
     }
     /** @type {Watching} */
-    const watching = { members: new Set([{ memory, remembered }]), stop: () => {} }
+    const watching = { entry: remembered.entry, members: new Set([{ memory, remembered }]), stop: () => {}, told: null, staleAt: 0 }
     registry.watches.set(remembered.key, watching)
     try {
       const stop = watch(remembered.input, (change) => { told(registry, remembered.entry, watching, change) })
@@ -2576,6 +2584,10 @@ function told(registry, entry, watching, change) {
   const arrived = change !== undefined && 'before' in change ? change.before : null
   if (change !== undefined && !('value' in change) && !Array.isArray(arrived)) throw wrong()
   if (Array.isArray(arrived) && !entry.external?.pages.includes('before')) throw new Error(`state ${entry.name} の watch: tell({ before }) は、pages に before を書いた状態だけが使えます`)
+  // 届いた順の番号を付ける（実行の途中の操作が、あとから届いた値を、ensures と結果で上書きしないため）。届いた項目の並びは、覚えている値を書き換えないので、数えない
+  const at = ++registry.arrivals.count
+  if (change === undefined) watching.staleAt = at
+  else if (!Array.isArray(arrived)) watching.told = { at, value: change.value }
   for (const { remembered } of watching.members) {
     remembered.revision += 1
     if (change === undefined) {
@@ -2673,16 +2685,47 @@ function enriched(registry, entityName, instance, key, caller, stale = []) {
 }
 
 /**
+ * 実行を始めたあとに、その状態と引数へ、外から届いたもの。届いた値は、実行の結果より新しいものとして扱う（読みの応答が、後から届いた値を上書きしないのと、同じ）。
+ * どのセッションが受けたかは、問わない（同じ状態と引数の値は、セッションに依らない）
+ * @param {Registry} registry
+ * @param {string} key 覚えの鍵
+ * @param {number} since 実行を始めたときの、届いた回数
+ * @returns {{ told: { value: unknown } | null, staled: boolean }} told は、届いた値。staled は、そのあとに（値が届いていなければ、実行を始めたあとに）「古くなった」が届いたか
+ */
+function arrivedSince(registry, key, since) {
+  const watching = registry.watches.get(key)
+  if (watching === undefined) return { told: null, staled: false }
+  const told = watching.told !== null && watching.told.at > since ? watching.told : null
+  return { told, staled: watching.staleAt > (told?.at ?? since) }
+}
+
+/** @param {unknown} told 届いた値 @param {Record<string, unknown>} written 書こうとする項目 @returns {boolean} 書こうとする項目が、どれも、届いた値と同じか */
+const agrees = (told, written) => isRecord(told) && Object.entries(written).every(([key, value]) => sameValue(told[key], value))
+
+/**
+ * 届いた値を残して、操作の側の値を書かなかった覚え。覚えている値が、届いた値と違えば（受けていないセッションの覚え）、古くなった印を付ける
+ * @param {Memory} memory
+ * @param {string} key
+ * @param {unknown} told
+ */
+function doubtBehind(memory, key, told) {
+  const remembered = memory.entries.get(key)
+  if (remembered !== undefined && !sameValue(remembered.value, told)) remembered.stale = true
+}
+
+/**
  * ものの、別の形の値を、このセッションの覚えに入れる（読みには行かない）。済むと成り立つこと（ensures）で、項目の値が決まったときと、
  * 読んだ値の中に、その形の項目が入っていたときに使う。その形を読む状態を、この呼び出し元が読めない（読める条件に合わない）なら、入れない。
+ * 操作の側（ensures と結果）から書くとき（since を渡す）は、実行を始めたあとに届いた値と違えば、入れない。「古くなった」が届いていれば、入れて、印を残す。
  * @param {Registry} registry セッションの覚えを持つ写し
  * @param {FormState} form その形を読む状態
  * @param {Record<string, unknown>} instance ものの実体（その状態の read に、引数として渡る値。外から届く変化を受ける口も、これを受ける）
  * @param {string} id ものの見分ける値
  * @param {Record<string, unknown>} value その形の値
  * @param {RunCaller} caller
+ * @param {number | null} [since] 操作の側から書くときの、実行を始めたときの、届いた回数
  */
-function remember(registry, form, instance, id, value, caller) {
+function remember(registry, form, instance, id, value, caller, since = null) {
   const { memory } = registry
   if (memory === null) return
   try {
@@ -2692,6 +2735,8 @@ function remember(registry, form, instance, id, value, caller) {
   }
   const ids = { [form.field]: id }
   const key = memoryKey(form.entry.name, ids)
+  const arrived = since === null ? null : arrivedSince(registry, key, since)
+  if (arrived?.told && !agrees(arrived.told.value, value)) return doubtBehind(memory, key, arrived.told.value)
   const remembered = memory.entries.get(key) ?? fresh(form.entry, key, ids, '')
   memory.entries.set(key, remembered)
   Object.assign(remembered, {
@@ -2699,6 +2744,7 @@ function remember(registry, form, instance, id, value, caller) {
     // 読んでいる途中なら、遅れて着いた応答で、上書きしない
     pushed: remembered.reading > 0, stamp: stampOf(registry, form.entry, ids), revision: remembered.revision + 1,
   })
+  if (arrived?.staled) remembered.stale = true
 }
 
 /**
@@ -2708,8 +2754,9 @@ function remember(registry, form, instance, id, value, caller) {
  * @param {Shape} shape 値の形（状態のスキーマか、操作の結果のスキーマを読んだもの）
  * @param {unknown} value 読んだ値（作者の元の値）
  * @param {RunCaller} caller
+ * @param {number | null} [since] 操作の結果のときの、実行を始めたときの、届いた回数（remember と同じ）
  */
-function absorb(registry, shape, value, caller) {
+function absorb(registry, shape, value, caller, since = null) {
   const { memory } = registry
   if (memory === null || value === null || value === undefined) return
   let learned = false
@@ -2720,7 +2767,7 @@ function absorb(registry, shape, value, caller) {
     for (const instance of instancesOf(shape, value, form.entity)) {
       const id = instance[form.key]
       if (typeof id !== 'string' || !rest.every((fieldKey) => instance[fieldKey] !== undefined)) continue
-      remember(registry, form, instance, id, Object.fromEntries(form.keys.map((fieldKey) => [fieldKey, instance[fieldKey]])), caller)
+      remember(registry, form, instance, id, Object.fromEntries(form.keys.map((fieldKey) => [fieldKey, instance[fieldKey]])), caller, since)
       learned = true
     }
   }
@@ -2764,15 +2811,17 @@ function claim(registry, ensured, resolved, caller) {
  * - その形の項目（見分ける項目を除く）が、すべて、1つの値に決まれば、その値を、読んだのと同じに覚える（読み直さない）
  * - 一部だけが決まれば、覚えている値の、その項目だけを書き換える（古くなったかは、changes の宣言のとおり）
  * - いくつかの値のどれか、としか決まらない項目があれば、その形の覚えを、古くする（まだ分からない、に戻す）
+ * 実行を始めたあとに、その形へ届いた値が、書こうとする項目と違えば、書かない（届いた値が勝つ）。「古くなった」が届いていれば、書いて、印は残す
  * @param {Registry} registry セッションの覚えを持つ写し
  * @param {OperationEntry} entry
  * @param {ReadonlyMap<string, Ensured>} ensured 入力の項目ごとの、済むと成り立つこと（関数で書いたものも、呼んだあと）
  * @param {Record<string, unknown>} resolved { 項目名: 実体 }
  * @param {RunCaller} caller
  * @param {ReadonlyMap<string, number>} turns この実行が、始まるときに付けた番号（claim）。あとから始まった実行が在る書く先には、書かない
+ * @param {number} since この実行を始めたときの、届いた回数
  * @returns {(() => void) | null} あとに呼ぶ関数。書くものが無ければ null
  */
-function ensuring(registry, entry, ensured, resolved, caller, turns) {
+function ensuring(registry, entry, ensured, resolved, caller, turns, since) {
   const { memory } = registry
   if (memory === null || ensured.size === 0) return null
   /** @type {{ form: FormState, thing: Record<string, unknown>, id: string, key: string, rest: string[], settled: Map<string, unknown>, open: boolean }[]} */
@@ -2814,13 +2863,67 @@ function ensuring(registry, entry, ensured, resolved, caller, turns) {
       }
       const decided = Object.fromEntries(rest.filter((fieldKey) => settled.has(fieldKey)).map((fieldKey) => [fieldKey, settled.get(fieldKey)]))
       if (rest.every((fieldKey) => settled.has(fieldKey))) {
-        remember(registry, form, thing, id, { [form.key]: id, ...decided }, caller)
+        remember(registry, form, thing, id, { [form.key]: id, ...decided }, caller, since)
+        continue
+      }
+      const { told } = arrivedSince(registry, key, since)
+      if (told !== null && !agrees(told.value, decided)) {
+        doubtBehind(memory, key, told.value)
         continue
       }
       const remembered = memory.entries.get(key)
       if (remembered !== undefined && isRecord(remembered.value)) Object.assign(remembered, { value: { ...remembered.value, ...decided }, revision: remembered.revision + 1 })
     }
     syncWatches(registry, memory)
+  }
+}
+
+/**
+ * 実行の途中に外から届いた値が、済むと成り立つことと合わないか。合わなければ、操作は済んでも、成り立ったとは言わない（要素の ensured: false）。
+ * 指したものを持つ状態のうち、実行を始めたあとに値が届いたものを、新しく届いた順に読み、条件が読む項目を持つ形の、指したものが見つかった、最初の値で決める。
+ * どれにも無ければ（届いていない、一覧から消えた）、合わないとは言わない。この呼び出し元に present されていない状態は、読まない
+ * @param {Registry} registry
+ * @param {ReadonlyMap<string, Ensured>} ensured 入力の項目ごとの、済むと成り立つこと
+ * @param {Record<string, unknown>} resolved { 項目名: 実体 }
+ * @param {number} since この実行を始めたときの、届いた回数
+ * @param {RunCaller} caller
+ * @returns {boolean}
+ */
+function contradicted(registry, ensured, resolved, since, caller) {
+  const told = [...registry.watches.values()]
+    .flatMap(({ entry, told: found }) => (found !== null && found.at > since && (caller === INTERNAL_CALLER || isPresentedTo(entry, caller)) ? [{ entry, ...found }] : []))
+    .toSorted((left, right) => right.at - left.at)
+  if (told.length === 0) return false
+  return [...ensured.values()].some(({ ref, condition }) => condition !== null && pointedBy(ref, resolved).some((thing) => condition.requirements.some(({ narrowing, allows }) => {
+    const keys = narrowedKeys(narrowing)
+    if (keys.length === 0) return false
+    for (const { entry, value } of told) {
+      const found = toldThing(entry, ref.entity, keys, thing, value)
+      if (found !== null) return !allows(found)
+    }
+    return false
+  })))
+}
+
+/**
+ * @param {StateEntry} entry 値が届いた状態
+ * @param {string} entityName
+ * @param {readonly string[]} keys 条件が読む項目
+ * @param {Record<string, unknown>} thing 指したもの
+ * @param {unknown} value 届いた値
+ * @returns {Record<string, unknown> | null} 届いた値の中の、指したもの。その状態の形が、条件の読む項目を持たないか、見つからなければ null
+ */
+function toldThing(entry, entityName, keys, thing, value) {
+  try {
+    const { shape } = entry.slot()
+    const held = heldInShape(`state ${entry.name} の schema`, shape).find((candidate) => candidate.name === entityName)
+    if (held === undefined) return null
+    const known = entityFields([shape], entityName).map((field) => field.key)
+    if (!keys.every((key) => known.includes(key))) return null
+    return instancesOf(shape, value, entityName).find((instance) => instance[held.key] === thing[held.key]) ?? null
+  } catch {
+    // NOTE: 届いた値が形に合わなくて読めないときは、操作の成否を変えない（読む側で、失敗になる）
+    return null
   }
 }
 
@@ -3812,14 +3915,17 @@ function execute(declared, entry, caller, input, confirmed = false) {
 
     /** @type {ReadonlyMap<string, number>} この実行が、済むと成り立つことを書く先に付けた番号 */
     let turns = new Map()
+    /** この実行を始めたときの、届いた回数。これより後に届いた値は、この実行の結果より新しい */
+    let since = 0
     /** @param {boolean} last @param {unknown} value */
     const emit = (last, value) => {
-      channel.push({ last, value: entry.yields === null ? null : project(entry.yields().json, value) })
+      const unensured = last && contradicted(registry, ensured, refs, since, caller)
+      channel.push({ last, value: entry.yields === null ? null : project(entry.yields().json, value), ...(unensured ? { ensured: /** @type {const} */ (false) } : {}) })
       // 済むと成り立つことは、最後の結果が出たあとに、覚えに書く。古くする印（touch）より前に、手元の値を覚えに写し、あとに、決まった値を書く
-      const settle = last ? ensuring(registry, entry, ensured, refs, caller, turns) : null
+      const settle = last ? ensuring(registry, entry, ensured, refs, caller, turns, since) : null
       touch(registry, entry, pointed)
       settle?.()
-      if (entry.yields !== null && formStates(registry).length > 0) absorb(registry, shapeOf(entry.yields().json), value, caller)
+      if (entry.yields !== null && formStates(registry).length > 0) absorb(registry, shapeOf(entry.yields().json), value, caller, since)
       // 古くなった覚えを、コアは、読み直さない。通知を受けた側が、古くなった印（覚えの写しの stale）を見て、要るものを読む
       notify(registry)
     }
@@ -3835,6 +3941,7 @@ function execute(declared, entry, caller, input, confirmed = false) {
       notify(registry)
     }
     turns = claim(registry, ensured, refs, caller)
+    since = registry.arrivals.count
     try {
       const result = entry.run({ ...values, ...refs }, caller)
       if (isIterator(result, Symbol.asyncIterator) || isThenable(result)) {
