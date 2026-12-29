@@ -6,6 +6,9 @@
  * - ほかのサーバーが配るページ（openUrl）: 通すホスト名を渡して、そのまま開く（比べる相手の、本家のクライアント）
  * ブラウザーは開くたびに起動し、テストの終わりに必ず閉じる。127.0.0.1 と file: 以外へ向かう要求は止めて記録する
  * （本物のサーバーに向けるテストだけが、通すホスト名を、開くときに渡す）。
+ *
+ * ほかのパッケージは `test-browser/harness.js` の入口から読む。自分のページは、openPage の pageDirectory で置き場を渡す。
+ * playwright-core と esbuild は、使う側が入れる（package.json の peerDependencies）
  */
 import { chromium } from 'playwright-core'
 import { build } from 'esbuild'
@@ -21,7 +24,8 @@ import { pathToFileURL } from 'node:url'
  * @typedef {{ after: (cleanup: () => unknown) => void }} Cleanup 後始末の登録先。node:test の TestContext が合う
  */
 
-const pageDirectory = join(import.meta.dirname, 'page')
+/** openPage が、置き場を渡されないときに、ページを読む所 */
+const ownPageDirectory = join(import.meta.dirname, 'page')
 
 /** 幅390pxで横にあふれないことを、どのテストでも確かめられるようにする */
 const VIEWPORT = { width: 390, height: 844 }
@@ -45,15 +49,15 @@ export function chromiumExecutablePath() {
   return found
 }
 
-/** @type {Map<string, Promise<string>>} 題から、束ねたページのスクリプトへ */
+/** @type {Map<string, Promise<string>>} 入口のファイルと束ね方から、束ねたページのスクリプトへ */
 const pageScripts = new Map()
 
-/** @param {string} title test-browser/page/<title>.js @param {boolean} moduleUrl モジュールの場所（import.meta.url）を、ページの場所にするか */
-function pageScript(title, moduleUrl) {
-  const key = `${title}${moduleUrl ? ' (moduleUrl)' : ''}`
+/** @param {string} entry ページの入口のファイル @param {boolean} moduleUrl モジュールの場所（import.meta.url）を、ページの場所にするか */
+function pageScript(entry, moduleUrl) {
+  const key = `${entry}${moduleUrl ? ' (moduleUrl)' : ''}`
   if (!pageScripts.has(key)) {
     pageScripts.set(key, build({
-      entryPoints: [join(pageDirectory, `${title}.js`)],
+      entryPoints: [entry],
       bundle: true,
       format: 'iife',
       platform: 'browser',
@@ -141,6 +145,7 @@ export async function startCorsRelay(target) {
  * @property {readonly string[]} [args] Chromium へ足す起動の引数
  * @property {readonly string[]} [hosts] 127.0.0.1 のほかに、要求を通すホスト名。既定は、無し
  * @property {Readonly<Record<string, { type: string, body: string }>>} [files] openPage だけ: ページと同じ所から、追加で配るもの（パスから、中身へ。ホストが配る絵など）
+ * @property {string} [pageDirectory] openPage だけ: `<題>.js` を置いたディレクトリの絶対パス。省くと、この土台の隣の page/
  * @property {boolean} [moduleUrl] openPage だけ: 束ねるとき、モジュールの場所（import.meta.url）を、ページの場所にする（偽の Service Worker を登録するページ）。省くと、無いまま
  * @property {readonly string[]} [permissions] 開く前に許す、ブラウザーの許可（`notifications` など）。省くと、何も許さない（通知は「まだ答えていない」）
  */
@@ -207,7 +212,7 @@ async function open(t, url, { page: pageOptions = {}, width = VIEWPORT.width, sc
  * テスト用のページを開き、mount が解決して、最初の描画が終わるのを待つ。サーバーとブラウザーは、テストの終わりに必ず閉じる。
  * スクリプトは head に置くので、アプリは body ができる前に mount を呼ぶ。
  * @param {Cleanup} t
- * @param {string} title test-browser/page/<title>.js
+ * @param {string} title ページの題。options.pageDirectory（省くと test-browser/page）の <title>.js
  * @param {OpenOptions} [options]
  * @returns {Promise<Opened>}
  */
@@ -216,7 +221,7 @@ export async function openPage(t, title, options = {}) {
   const server = await serve({
     ...options.files,
     '/': { type: 'text/html', body: html },
-    '/page.js': { type: 'text/javascript', body: await pageScript(title, options.moduleUrl === true) },
+    '/page.js': { type: 'text/javascript', body: await pageScript(join(options.pageDirectory ?? ownPageDirectory, `${title}.js`), options.moduleUrl === true) },
   })
   t.after(server.close)
   const opened = await open(t, server.url, options)

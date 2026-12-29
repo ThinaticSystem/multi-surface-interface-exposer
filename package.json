@@ -21,7 +21,8 @@
     "./adapter/*": {
       "types": "./types/adapter/*",
       "default": "./adapter/*"
-    }
+    },
+    "./test-browser/harness.js": "./test-browser/harness.js"
   },
   "files": [
     "core",
@@ -29,6 +30,7 @@
     "adapter",
     "host",
     "kit",
+    "test-browser/harness.js",
     "types",
     "!**/*.test.js",
     "!**/*.fixture.js"
@@ -43,11 +45,19 @@
   },
   "peerDependencies": {
     "arktype": "3.0.6",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.58.2",
     "valibot": "1.6.0",
     "zod": "4.6.7"
   },
   "peerDependenciesMeta": {
     "arktype": {
+      "optional": true
+    },
+    "esbuild": {
+      "optional": true
+    },
+    "playwright-core": {
       "optional": true
     },
     "valibot": {

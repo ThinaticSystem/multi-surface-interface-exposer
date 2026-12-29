@@ -25,6 +25,19 @@ pnpm add "msie@git+https://github.com/ThinaticSystem/multi-surface-interface-exp
 `zod`・`valibot`・`arktype` は、使う検証ライブラリだけを入れます。
 入口は `msie`・`msie/core/…`・`msie/schema/…`・`msie/adapter/…` の4つです。
 
+ほかに、ブラウザーの試験の土台を `msie/test-browser/harness.js` から読めます。使うには、`playwright-core` と `esbuild` も入れます。自分のページは、置き場を `openPage` の `pageDirectory` に渡して開きます。
+
+```js
+import { join } from 'node:path'
+import { openPage } from 'msie/test-browser/harness.js'
+
+const pageDirectory = join(import.meta.dirname, 'page')
+// page/counter.js を束ねて開く
+const { page } = await openPage(t, 'counter', { pageDirectory })
+```
+
+ページのスクリプトは、描く要素 `msie-surface` を置き終えたら解決する約束を `globalThis.started` に入れます。
+
 ## 使い方
 
 ```js
