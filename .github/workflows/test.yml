@@ -1,0 +1,35 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # playwright-core 1.58.2 の install は、Node 24.16 以降と 26 では展開の途中で止まる
+          node-version: 24.15.0
+
+      # .github/fonts.conf が指す字体
+      - name: 字体を入れる
+        run: sudo apt-get update && sudo apt-get install -y fonts-wqy-zenhei fonts-dejavu-core
+
+      # prepare で型の定義も作る
+      - run: npm ci
+
+      - run: npx playwright-core install --with-deps chromium
+
+      - name: 単体とブラウザーの試験
+        run: npm test
+        env:
+          FONTCONFIG_FILE: ${{ github.workspace }}/.github/fonts.conf

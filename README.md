@@ -68,6 +68,17 @@ npm test
 
 ブラウザーを使う試験は Chromium が要ります。別の場所の Chromium は、環境変数 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` で指定します。
 
+`playwright-core install` は、Node 24.16 以降と 26 では展開の途中で止まります。Node 24.15.0 で流してください。
+
+字体も決めて流します。日本語は WenQuanYi Zen Hei、欧文は DejaVu です。ほかの字体（Noto Sans CJK など）では、行末の空白が数 px はみ出したと判定されて、配置を確かめる試験が落ちることがあります。Ubuntu では次のとおりです。
+
+```sh
+sudo apt-get install -y fonts-wqy-zenhei fonts-dejavu-core
+FONTCONFIG_FILE="$PWD/.github/fonts.conf" npm test
+```
+
+GitHub Actions（`.github/workflows/test.yml`）は、push と pull request のたびに、同じ手順を流します。
+
 ## ライセンス
 
 MIT
